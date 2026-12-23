@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 import agent_tools as tools
 
 load_dotenv(Path(__file__).parent / ".env")
+LOGO_PATH = Path(__file__).parent / "assets" / "logo_if_support.png"
 CATEGORIES = tools.CATEGORIES
 EXAMPLES = {CATEGORIES[0]: "Bagaimana cara mengurus KRS?", CATEGORIES[1]: "Proyektor ruang kelas rusak, bagaimana melapor?", CATEGORIES[2]: "Bagaimana meminjam alat laboratorium?", CATEGORIES[3]: "Bagaimana mengajukan kegiatan organisasi?"}
 COLORS = ["#5B8DEF", "#19B394", "#F59E0B", "#A879FF"]
@@ -76,8 +77,9 @@ def render_local_card(result):
     with st.expander("Lihat detail probabilitas"):
         for label, value in result["probabilities"].items(): st.write(f"{label} — {value*100:.2f}%"); st.progress(value)
 
-st.set_page_config(page_title="IF-Support AI", page_icon="🎓", layout="wide")
+st.set_page_config(page_title="IF-Support AI", page_icon=str(LOGO_PATH), layout="wide")
 st.markdown("""<style>.block-container{max-width:1220px;padding-top:2rem}.hero,.result-card{border:1px solid rgba(128,128,128,.25);border-radius:18px;padding:1.25rem 1.5rem;margin-bottom:1rem;background:linear-gradient(135deg,rgba(91,141,239,.14),rgba(168,121,255,.08))}.hero h1{margin:0}.metric-strip{display:flex;gap:.7rem;margin-top:1rem}.metric-chip{flex:1;padding:.8rem;border-radius:12px;background:rgba(128,128,128,.1)}.metric-label{font-size:.68rem;letter-spacing:.08em;opacity:.65}.metric-value{font-size:1.1rem;font-weight:700}.badge{display:inline-block;border:1px solid;border-radius:99px;padding:.35rem .7rem;font-weight:700}</style>""", unsafe_allow_html=True)
+st.image(str(LOGO_PATH), width=92)
 try: dataset = pd.read_excel(Path(__file__).parent/"dataset_if_support_update.xlsx", sheet_name="Dataset")
 except Exception: dataset = pd.DataFrame()
 st.markdown(f'<div class="hero"><h1>🎓 IF-Support AI</h1><p>Hybrid Tool-Calling AI Agent untuk layanan mahasiswa Teknik Informatika UIN SGD Bandung.</p><div class="metric-strip"><div class="metric-chip"><div class="metric-label">TOTAL DATA LATIH</div><div class="metric-value">{len(dataset):,} data</div></div><div class="metric-chip"><div class="metric-label">JUMLAH KATEGORI</div><div class="metric-value">4 layanan</div></div><div class="metric-chip"><div class="metric-label">STATUS MODEL</div><div class="metric-value">● Local + Gemini ready</div></div></div></div>', unsafe_allow_html=True)
