@@ -16,10 +16,18 @@ def api_key():
 
 def local_answer(query, log):
     result = tools.classify_complaint(query); log.append({"tool":"classify_complaint", "result":result})
-    if result["confidence"] < .60:
-        return "Saya ingin membantu dengan tepat. Bisa jelaskan konteks, lokasi, atau detail kendalanya terlebih dahulu?", result
+    has_entities = result["entities"] != "Tidak terdeteksi"
+    has_problem_signal = result["priority"] == "Tinggi"
+    valid_by_confidence = result["confidence"] >= .55
+    valid_by_hybrid_signal = has_problem_signal and has_entities and result["confidence"] >= .30
+    if not (valid_by_confidence or valid_by_hybrid_signal):
+        if not has_entities and not has_problem_signal:
+            return "Bisa jelaskan konteks, lokasi, atau detail kendalanya terlebih dahulu?", result
+        return f"Saya menangkap indikasi masalah, tetapi informasinya belum cukup jelas. Entitas terdeteksi: {result['entities']}. Mohon tambahkan detail lokasi atau kendalanya.", result
     ticket = tools.create_ticket(query, result["category"], result["confidence"], result["priority"], result["entities"]); log.append({"tool":"create_ticket", "result":ticket})
-    return f"Keluhan Anda masuk ke **{result['category']}** dengan confidence {result['confidence_percent']:.1f}%. Tiket **{ticket['ticket_id']}** telah dibuat dengan status Open dan akan diarahkan ke **{ticket['unit_tujuan']}**.", result
+    missing_location = not re.search(r"(lt\.?\s*\d+|lantai\s+\d+|gedung|ruang\s+\d)", result["entities"], re.I)
+    follow_up = " Mohon tambahkan nomor lantai dan ruang/gedung agar petugas dapat menemukan lokasinya dengan cepat." if missing_location else ""
+    return f"Keluhan Anda dikategorikan sebagai **{result['category']}** dengan confidence {result['confidence_percent']:.1f}%. Entitas: **{result['entities']}**. Prioritas: **{result['priority']}**. Tiket **{ticket['ticket_id']}** telah dibuat dengan status Open dan diarahkan ke **{ticket['unit_tujuan']}**.{follow_up}", result
 
 def gemini_answer(query, history, log):
     key = api_key()
