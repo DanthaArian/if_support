@@ -181,12 +181,12 @@ with tab_chat:
                     if status.get("found"):
                         answer = (f"**Status tiket {status['ticket_id']}**\n\n- Status: **{status.get('status', '-')}**\n- Kategori: **{status.get('category', '-')}**\n- Prioritas: **{status.get('priority', '-')}**\n- Unit tujuan: **{status.get('unit_tujuan', '-')}**\n- Entitas: **{status.get('entities', 'Tidak terdeteksi')}**")
                     else: answer = f"Tiket **{payload['ticket_id']}** belum ditemukan. Pastikan nomor tiket sudah benar."
-                if ticket_id:
+                if not local_handled and ticket_id:
                     answer = f"{payload.get('reply', '')}\n\nNomor tiket Anda: **{ticket_id}**"
                     st.session_state.agent_state.update({"status":"ticket_created","last_ticket_id":ticket_id,"pending_complaint":None,"missing_fields":[]})
-                elif intent == "klarifikasi":
+                elif not local_handled and intent == "klarifikasi":
                     st.session_state.agent_state.update({"status":"waiting_for_clarification","intent":intent,"pending_complaint":query,"category":payload.get("category"),"entities":payload.get("entities"),"priority":payload.get("priority"),"missing_fields":payload.get("missing_fields",[])})
-                else:
+                elif not local_handled:
                     st.session_state.agent_state.update({"status":"idle","intent":intent})
                 mode = "Gemini"
             except Exception as exc:
@@ -214,6 +214,10 @@ with tab_tracker:
     else: ticket_df=pd.DataFrame(columns=tools.FIELDS)
     f1,f2=st.columns(2); statuses=f1.multiselect("Filter status",["Open","In Progress","Resolved"],default=["Open","In Progress","Resolved"]); cats=f2.multiselect("Filter kategori",CATEGORIES,default=CATEGORIES)
     shown=ticket_df[ticket_df.status.isin(statuses)&ticket_df.category.isin(cats)] if not ticket_df.empty else ticket_df; st.dataframe(shown,use_container_width=True,hide_index=True)
+    if st.button("Reset / Hapus Semua Tiket", type="secondary"):
+        tools.TICKETS_PATH.unlink(missing_ok=True)
+        st.success("Semua tiket lokal telah dihapus untuk demo baru.")
+        st.rerun()
     if not ticket_df.empty:
         tid=st.selectbox("Pilih tiket untuk update",ticket_df.ticket_id); new_status=st.selectbox("Status baru",["Open","In Progress","Resolved"])
         if st.button("Simpan status"):
