@@ -35,7 +35,7 @@ def extract_entities(text: str) -> str:
 
 def determine_priority(text: str) -> str:
     """Return Tinggi for urgent safety/access words, otherwise Normal."""
-    return "Tinggi" if re.search(r"(darurat|meledak|terbakar|konslet|korslet|asap|percikan|pecah|roboh|banjir|bahaya|kebakaran|tidak bisa akses|segera|urgent|rusak|mati|error|bocor|patah|hilang|parah)", str(text), re.I) else "Normal"
+    return "Tinggi" if re.search(r"(darurat|meledak|terbakar|konslet|korslet|asap|percikan|pecah|roboh|banjir|bahaya|kebakaran|tidak bisa akses|segera|urgent|rusak|mati|mati total|error|bocor|patah|hilang|parah|hancur|ambruk|jebol|retak|runtuh|mampet)", str(text), re.I) else "Normal"
 
 def classify_complaint(text: str) -> dict:
     """Classify a student query with the local TF-IDF + Logistic Regression model."""

@@ -38,7 +38,7 @@ def gemini_answer(query, history, log):
     config = types.GenerateContentConfig(system_instruction=instruction, tools=[types.Tool(function_declarations=declarations)])
     def generate_with_failover(payload):
         last_error = None
-        for model in ("gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+        for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-3.8-flash"):
             for attempt in range(2):
                 try:
                     result = client.models.generate_content(model=model, contents=payload, config=config)
