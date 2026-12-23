@@ -49,12 +49,13 @@ def gemini_json_answer(query, history, log):
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=8000))
-    instruction = """You are IF-Support AI, an empathetic Indonesian campus service agent for Teknik Informatika UIN SGD Bandung. Return ONLY valid JSON matching the requested schema. Intent must be sapaan, keluhan, cek_tiket, klarifikasi, or umum. Greetings such as halo/yow are sapaan and never create tickets. IF-YYYY-NNN means cek_tiket and create_ticket false. Clear complaints are keluhan and create_ticket true; urgent words (rusak, hancur, ambruk, jebol, retak, runtuh, mati total, mampet) make priority Tinggi. Ambiguous complaints are klarifikasi and create_ticket false. Keep reply natural, concise, contextual Indonesian. Use null for missing ticket_id."""
-    schema = {"type": "OBJECT", "properties": {"intent": {"type": "STRING"}, "ticket_id": {"type": "STRING", "nullable": True}, "category": {"type": "STRING"}, "confidence": {"type": "NUMBER"}, "priority": {"type": "STRING"}, "unit_tujuan": {"type": "STRING"}, "entities": {"type": "STRING"}, "create_ticket": {"type": "BOOLEAN"}, "reply": {"type": "STRING"}}, "required": ["intent", "ticket_id", "category", "confidence", "priority", "unit_tujuan", "entities", "create_ticket", "reply"]}
+    state = st.session_state.get("agent_state", {"status": "idle"})
+    instruction = f"""You are IF-Support AI, an empathetic Indonesian campus service agent. Return ONLY JSON matching the schema. Current state: {json.dumps(state, ensure_ascii=False)}. Intent: sapaan, keluhan, cek_tiket, klarifikasi, or umum. Plan only safe tools. Greetings have no actions. IF-YYYY-NNN plans check_ticket_status. Clear complaints plan create_ticket. If complaint lacks location, set intent klarifikasi, missing_fields ['lokasi'], and no create_ticket. If current state is waiting_for_clarification, merge the new detail with pending_complaint and plan create_ticket when complete. Urgent words make priority Tinggi. Draft a concise Indonesian reply. Do not invent ticket IDs."""
+    schema = {"type": "OBJECT", "properties": {"intent": {"type": "STRING"}, "actions": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"tool": {"type": "STRING"}, "arguments": {"type": "OBJECT"}}, "required": ["tool", "arguments"]}}, "missing_fields": {"type": "ARRAY", "items": {"type": "STRING"}}, "category": {"type": "STRING"}, "confidence": {"type": "NUMBER"}, "priority": {"type": "STRING"}, "unit_tujuan": {"type": "STRING"}, "entities": {"type": "STRING"}, "ticket_id": {"type": "STRING", "nullable": True}, "reply": {"type": "STRING"}}, "required": ["intent", "actions", "missing_fields", "category", "confidence", "priority", "unit_tujuan", "entities", "ticket_id", "reply"]}
     contents = [{"role": "user", "parts": [{"text": m["content"]}]} for m in history[-8:]] + [{"role": "user", "parts": [{"text": query}]}]
     config = types.GenerateContentConfig(system_instruction=instruction, response_mime_type="application/json", response_schema=schema)
     last_error = None
-    for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+    for model in ("gemini-3.5-flash-lite",):
         try:
             response = client.models.generate_content(model=model, contents=contents, config=config)
             data = json.loads(response.text)
@@ -64,6 +65,33 @@ def gemini_json_answer(query, history, log):
             last_error = exc
             log.append({"event": "Gemini error", "model": model, "detail": str(exc)[:500]})
     raise RuntimeError(f"Gemini structured output failed: {last_error}")
+
+ALLOWED_TOOLS = {
+    "create_ticket": tools.create_ticket,
+    "check_ticket_status": tools.check_ticket_status,
+    "classify_complaint": tools.classify_complaint,
+}
+
+def execute_plan(plan, query, log):
+    """Validate and execute only allowlisted local tools from the Gemini plan."""
+    results, ticket_id, card = [], None, None
+    for action in plan.get("actions", []):
+        name, args = action.get("tool"), action.get("arguments", {})
+        if name not in ALLOWED_TOOLS:
+            log.append({"tool": name, "skipped": "not in ALLOWED_TOOLS"})
+            continue
+        if name == "create_ticket":
+            args = {"query": args.get("summary") or query, "category": args.get("category", plan.get("category", "Lainnya")), "confidence": plan.get("confidence", 0), "priority": args.get("priority", plan.get("priority", "Normal")), "entities": args.get("entities", plan.get("entities", "Tidak terdeteksi"))}
+        elif name == "check_ticket_status":
+            args = {"ticket_id": args.get("ticket_id") or plan.get("ticket_id")}
+        elif name == "classify_complaint": args = {"text": args.get("text") or query}
+        result = ALLOWED_TOOLS[name](**args)
+        results.append({"tool": name, "result": result})
+        log.append({"tool": name, "args": args, "result": result})
+        if name == "create_ticket":
+            ticket_id = result.get("ticket_id")
+            card = {"category": plan.get("category", result.get("category", "Lainnya")), "confidence_percent": float(plan.get("confidence", 0)) * 100, "unit_tujuan": plan.get("unit_tujuan", result.get("unit_tujuan", "Layanan terkait")), "priority": plan.get("priority", result.get("priority", "Normal")), "entities": plan.get("entities", result.get("entities", "Tidak terdeteksi")), "probabilities": {}}
+    return results, ticket_id, card
 
 def render_local_card(result):
     if not result: return
@@ -87,6 +115,7 @@ with st.sidebar:
         if st.button(c, key="q_"+c, use_container_width=True): st.session_state.pending=q
     if st.button("Reset Chat", use_container_width=True): st.session_state.messages=[]; st.rerun()
 if "messages" not in st.session_state: st.session_state.messages=[]
+if "agent_state" not in st.session_state: st.session_state.agent_state={"status":"idle","intent":None,"pending_complaint":None,"category":None,"entities":"Tidak terdeteksi","priority":"Normal","missing_fields":[],"last_ticket_id":None}
 tab_chat, tab_batch, tab_insight, tab_tracker = st.tabs(["💬 Chat Agent", "📄 Batch Klasifikasi", "📊 Dataset & Insight", "🎫 Ticket Tracker"])
 with tab_chat:
     for m in st.session_state.messages:
@@ -105,28 +134,32 @@ with tab_chat:
     if st.session_state.get("pending_agent_query"):
         query = st.session_state.pending_agent_query
         log = []
+        turn_started = time.perf_counter()
         with st.spinner("IF-Support AI sedang menganalisis..."):
             try:
                 payload = gemini_json_answer(query, st.session_state.messages, log)
                 intent = payload.get("intent", "umum")
                 answer, result = payload.get("reply", ""), None
-                if intent == "cek_tiket" and payload.get("ticket_id"):
-                    status = tools.check_ticket_status(payload["ticket_id"])
-                    log.append({"tool": "check_ticket_status", "args": {"ticket_id": payload["ticket_id"]}, "result": status})
+                tool_results, ticket_id, result = execute_plan(payload, query, log)
+                if intent == "cek_tiket" and tool_results:
+                    status = tool_results[-1]["result"]
                     if status.get("found"):
                         answer = (f"**Status tiket {status['ticket_id']}**\n\n- Status: **{status.get('status', '-')}**\n- Kategori: **{status.get('category', '-')}**\n- Prioritas: **{status.get('priority', '-')}**\n- Unit tujuan: **{status.get('unit_tujuan', '-')}**\n- Entitas: **{status.get('entities', 'Tidak terdeteksi')}**")
                     else: answer = f"Tiket **{payload['ticket_id']}** belum ditemukan. Pastikan nomor tiket sudah benar."
-                elif intent == "keluhan" and payload.get("create_ticket"):
-                    ticket = tools.create_ticket(query, payload.get("category", "Lainnya"), payload.get("confidence", 0), payload.get("priority", "Normal"), payload.get("entities", "Tidak terdeteksi"))
-                    log.append({"tool": "create_ticket", "result": ticket})
-                    answer = f"{payload.get('reply', '')}\n\nNomor tiket Anda: **{ticket['ticket_id']}**"
-                    result = {"category": payload.get("category", "Lainnya"), "confidence_percent": float(payload.get("confidence", 0)) * 100, "unit_tujuan": payload.get("unit_tujuan", ticket["unit_tujuan"]), "priority": payload.get("priority", "Normal"), "entities": payload.get("entities", "Tidak terdeteksi"), "probabilities": {}}
+                if ticket_id:
+                    answer = f"{payload.get('reply', '')}\n\nNomor tiket Anda: **{ticket_id}**"
+                    st.session_state.agent_state.update({"status":"ticket_created","last_ticket_id":ticket_id,"pending_complaint":None,"missing_fields":[]})
+                elif intent == "klarifikasi":
+                    st.session_state.agent_state.update({"status":"waiting_for_clarification","intent":intent,"pending_complaint":query,"category":payload.get("category"),"entities":payload.get("entities"),"priority":payload.get("priority"),"missing_fields":payload.get("missing_fields",[])})
+                else:
+                    st.session_state.agent_state.update({"status":"idle","intent":intent})
                 mode = "Gemini"
             except Exception as exc:
                 log.append({"event": "Fallback reason", "detail": str(exc)[:500]})
                 answer, result = local_answer(query, log)
                 mode = "Fallback lokal"
-        st.session_state.messages.append({"role": "assistant", "content": answer, "result": result, "log": [{"mode": mode}] + log})
+        log.insert(0, {"intent": locals().get("intent", "fallback"), "model_used": mode, "latency_ms": round((time.perf_counter() - turn_started) * 1000, 1), "planned_actions": locals().get("payload", {}).get("actions", []), "tool_results": log.copy(), "ticket_id": locals().get("ticket_id"), "agent_state_after": st.session_state.agent_state})
+        st.session_state.messages.append({"role": "assistant", "content": answer, "result": result, "log": log})
         del st.session_state.pending_agent_query
         st.rerun()
 with tab_batch:

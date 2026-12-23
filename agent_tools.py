@@ -1,5 +1,6 @@
 """Tool functions used by the IF-Support AI hybrid agent."""
 import csv
+import hashlib
 import re
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,11 @@ TICKETS_PATH = BASE_DIR / "tickets.csv"
 CATEGORIES = ["Akademik & Kurikulum", "Fasilitas & Sarana Prasarana", "Laboratorium & Praktikum", "Organisasi & Kemahasiswaan"]
 UNITS = {CATEGORIES[0]: "Unit Akademik / Prodi", CATEGORIES[1]: "Unit Sarana & Prasarana", CATEGORIES[2]: "Laboran / Koordinator Praktikum", CATEGORIES[3]: "Bagian Kemahasiswaan"}
 FIELDS = ["ticket_id", "timestamp", "query", "category", "confidence", "priority", "entities", "unit_tujuan", "status"]
+
+def ticket_fingerprint(query: str, category: str, entities: str) -> str:
+    """Build a stable fingerprint used to prevent duplicate active tickets."""
+    value = f"{clean_text(query)}|{clean_text(category)}|{clean_text(entities)}"
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 def clean_text(text: str) -> str:
     """Normalize text consistently with the training preprocessing pipeline."""
@@ -50,13 +56,17 @@ def create_ticket(query: str, category: str, confidence: float, priority: str, e
     """Create the next sequential IF ticket and persist it to tickets.csv."""
     rows = []
     if TICKETS_PATH.exists(): rows = list(csv.DictReader(TICKETS_PATH.open(encoding="utf-8", newline="")))
+    fingerprint = ticket_fingerprint(query, category, entities)
+    for old in rows:
+        if old.get("status", "Open") != "Resolved" and ticket_fingerprint(old.get("query", ""), old.get("category", ""), old.get("entities", "")) == fingerprint:
+            return {**old, "duplicate": True, "message": "Keluhan serupa sudah tercatat."}
     year = datetime.now().year
     numbers = [int(r["ticket_id"].split("-")[-1]) for r in rows if r.get("ticket_id", "").startswith(f"IF-{year}-") and r["ticket_id"].split("-")[-1].isdigit()]
     ticket_id = f"IF-{year}-{(max(numbers, default=0) + 1):03d}"
     record = {"ticket_id": ticket_id, "timestamp": datetime.now().isoformat(timespec="seconds"), "query": query, "category": category, "confidence": round(float(confidence), 4), "priority": priority, "entities": entities, "unit_tujuan": UNITS.get(category, "Layanan terkait"), "status": "Open"}
     with TICKETS_PATH.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS); writer.writeheader(); writer.writerows(rows + [record])
-    return record
+    return {**record, "duplicate": False}
 
 def check_ticket_status(ticket_id: str) -> dict:
     """Look up a ticket ID and return its current status and details."""
