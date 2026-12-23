@@ -13,4 +13,5 @@ env/
 dist/
 build/
 *.egg-info/
+tickets.csv
 # Model is intentionally tracked for Streamlit deployment.
