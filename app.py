@@ -43,52 +43,35 @@ def local_answer(query, log):
     follow_up = " Mohon tambahkan nomor lantai dan ruang/gedung agar petugas dapat menemukan lokasinya dengan cepat." if missing_location else ""
     return f"Keluhan Anda dikategorikan sebagai **{result['category']}** dengan confidence {result['confidence_percent']:.1f}%. Entitas: **{result['entities']}**. Prioritas: **{result['priority']}**. Tiket **{ticket['ticket_id']}** telah dibuat dengan status Open dan diarahkan ke **{ticket['unit_tujuan']}**.{follow_up}", result
 
-def gemini_answer(query, history, log):
+def gemini_json_answer(query, history, log):
     key = api_key()
     if not key: raise RuntimeError("GEMINI_API_KEY belum diisi; menggunakan mode fallback lokal.")
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=18000))
-    declarations = [
-        types.FunctionDeclaration(name="classify_complaint", description="Classify a new student complaint using the local model.", parameters=types.Schema(type="OBJECT", properties={"text": types.Schema(type="STRING")}, required=["text"])),
-        types.FunctionDeclaration(name="create_ticket", description="Create a ticket after confidence is at least 0.60.", parameters=types.Schema(type="OBJECT", properties={"query":types.Schema(type="STRING"),"category":types.Schema(type="STRING"),"confidence":types.Schema(type="NUMBER"),"priority":types.Schema(type="STRING"),"entities":types.Schema(type="STRING")}, required=["query","category","confidence","priority","entities"])),
-        types.FunctionDeclaration(name="check_ticket_status", description="Check an existing ticket.", parameters=types.Schema(type="OBJECT", properties={"ticket_id":types.Schema(type="STRING")}, required=["ticket_id"])),
-        types.FunctionDeclaration(name="search_similar_cases", description="Find similar historical campus cases.", parameters=types.Schema(type="OBJECT", properties={"query":types.Schema(type="STRING"),"top_k":types.Schema(type="INTEGER")}, required=["query"])),
-    ]
-    instruction = """You are IF-Support AI, an empathetic Indonesian campus service agent for Teknik Informatika UIN SGD Bandung. For a new issue call classify_complaint first. If confidence >= 0.60 call create_ticket; otherwise ask clarification and never create a ticket. For IF-YYYY-NNN status questions call check_ticket_status. Use search_similar_cases for general procedure questions when useful. Never invent tool results. Reply naturally in Indonesian and mention ticket ID and next steps."""
-    contents = [{"role":"user", "parts":[{"text":m["content"]}]} for m in history[-8:]] + [{"role":"user", "parts":[{"text":query}]}]
-    config = types.GenerateContentConfig(system_instruction=instruction, tools=[types.Tool(function_declarations=declarations)])
-    def generate_with_failover(payload):
-        last_error = None
-        for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-3.8-flash"):
-            for attempt in range(2):
-                try:
-                    result = client.models.generate_content(model=model, contents=payload, config=config)
-                    log.append({"event": "Gemini response", "model": model, "attempt": attempt + 1})
-                    return result
-                except Exception as exc:
-                    last_error = exc
-                    detail = str(exc)
-                    log.append({"event": "Gemini error", "model": model, "attempt": attempt + 1, "detail": detail[:500]})
-                    if not re.search(r"\b(429|503)\b|RESOURCE_EXHAUSTED|UNAVAILABLE", detail, re.I):
-                        raise
-                    time.sleep(0.6)
-        raise RuntimeError(f"Gemini failover exhausted: {last_error}")
-    response = generate_with_failover(contents)
-    for call in response.function_calls or []:
-        name, args = call.name, dict(call.args or {})
-        fn = getattr(tools, name); result = fn(**args); log.append({"tool":name, "args":args, "result":result})
-        contents.append(response.candidates[0].content); contents.append(types.Content(role="tool", parts=[types.Part.from_function_response(name=name, response={"result":result})]))
-    if response.function_calls:
-        response = generate_with_failover(contents)
-    return response.text, None
+    client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=8000))
+    instruction = """You are IF-Support AI, an empathetic Indonesian campus service agent for Teknik Informatika UIN SGD Bandung. Return ONLY valid JSON matching the requested schema. Intent must be sapaan, keluhan, cek_tiket, klarifikasi, or umum. Greetings such as halo/yow are sapaan and never create tickets. IF-YYYY-NNN means cek_tiket and create_ticket false. Clear complaints are keluhan and create_ticket true; urgent words (rusak, hancur, ambruk, jebol, retak, runtuh, mati total, mampet) make priority Tinggi. Ambiguous complaints are klarifikasi and create_ticket false. Keep reply natural, concise, contextual Indonesian. Use null for missing ticket_id."""
+    schema = {"type": "OBJECT", "properties": {"intent": {"type": "STRING"}, "ticket_id": {"type": "STRING", "nullable": True}, "category": {"type": "STRING"}, "confidence": {"type": "NUMBER"}, "priority": {"type": "STRING"}, "unit_tujuan": {"type": "STRING"}, "entities": {"type": "STRING"}, "create_ticket": {"type": "BOOLEAN"}, "reply": {"type": "STRING"}}, "required": ["intent", "ticket_id", "category", "confidence", "priority", "unit_tujuan", "entities", "create_ticket", "reply"]}
+    contents = [{"role": "user", "parts": [{"text": m["content"]}]} for m in history[-8:]] + [{"role": "user", "parts": [{"text": query}]}]
+    config = types.GenerateContentConfig(system_instruction=instruction, response_mime_type="application/json", response_schema=schema)
+    last_error = None
+    for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+        try:
+            response = client.models.generate_content(model=model, contents=contents, config=config)
+            data = json.loads(response.text)
+            log.append({"event": "Gemini structured response", "model": model, "json": data})
+            return data
+        except Exception as exc:
+            last_error = exc
+            log.append({"event": "Gemini error", "model": model, "detail": str(exc)[:500]})
+    raise RuntimeError(f"Gemini structured output failed: {last_error}")
 
 def render_local_card(result):
     if not result: return
     category=result["category"]; color=COLORS[CATEGORIES.index(category)]
     st.markdown(f'<div class="result-card"><span class="badge" style="color:{color};border-color:{color}66;background:{color}22">{category}</span><h3>{result["confidence_percent"]:.1f}% confidence</h3><b>Unit tujuan:</b> {result["unit_tujuan"]}<br><small>Prioritas: {result["priority"]} · Entitas: {result["entities"]}</small></div>', unsafe_allow_html=True)
-    with st.expander("Lihat detail probabilitas"):
-        for label, value in result["probabilities"].items(): st.write(f"{label} — {value*100:.2f}%"); st.progress(value)
+    if result.get("probabilities"):
+        with st.expander("Lihat detail probabilitas"):
+            for label, value in result["probabilities"].items(): st.write(f"{label} — {value*100:.2f}%"); st.progress(value)
 
 st.set_page_config(page_title="IF-Support AI", page_icon=str(LOGO_PATH), layout="wide")
 st.markdown("""<style>.block-container{max-width:1220px;padding-top:2rem}.hero,.result-card{border:1px solid rgba(128,128,128,.25);border-radius:18px;padding:1.25rem 1.5rem;margin-bottom:1rem;background:linear-gradient(135deg,rgba(91,141,239,.14),rgba(168,121,255,.08))}.hero h1{margin:0}.metric-strip{display:flex;gap:.7rem;margin-top:1rem}.metric-chip{flex:1;padding:.8rem;border-radius:12px;background:rgba(128,128,128,.1)}.metric-label{font-size:.68rem;letter-spacing:.08em;opacity:.65}.metric-value{font-size:1.1rem;font-weight:700}.badge{display:inline-block;border:1px solid;border-radius:99px;padding:.35rem .7rem;font-weight:700}</style>""", unsafe_allow_html=True)
@@ -124,7 +107,20 @@ with tab_chat:
         log = []
         with st.spinner("IF-Support AI sedang menganalisis..."):
             try:
-                answer, result = gemini_answer(query, st.session_state.messages, log)
+                payload = gemini_json_answer(query, st.session_state.messages, log)
+                intent = payload.get("intent", "umum")
+                answer, result = payload.get("reply", ""), None
+                if intent == "cek_tiket" and payload.get("ticket_id"):
+                    status = tools.check_ticket_status(payload["ticket_id"])
+                    log.append({"tool": "check_ticket_status", "args": {"ticket_id": payload["ticket_id"]}, "result": status})
+                    if status.get("found"):
+                        answer = (f"**Status tiket {status['ticket_id']}**\n\n- Status: **{status.get('status', '-')}**\n- Kategori: **{status.get('category', '-')}**\n- Prioritas: **{status.get('priority', '-')}**\n- Unit tujuan: **{status.get('unit_tujuan', '-')}**\n- Entitas: **{status.get('entities', 'Tidak terdeteksi')}**")
+                    else: answer = f"Tiket **{payload['ticket_id']}** belum ditemukan. Pastikan nomor tiket sudah benar."
+                elif intent == "keluhan" and payload.get("create_ticket"):
+                    ticket = tools.create_ticket(query, payload.get("category", "Lainnya"), payload.get("confidence", 0), payload.get("priority", "Normal"), payload.get("entities", "Tidak terdeteksi"))
+                    log.append({"tool": "create_ticket", "result": ticket})
+                    answer = f"{payload.get('reply', '')}\n\nNomor tiket Anda: **{ticket['ticket_id']}**"
+                    result = {"category": payload.get("category", "Lainnya"), "confidence_percent": float(payload.get("confidence", 0)) * 100, "unit_tujuan": payload.get("unit_tujuan", ticket["unit_tujuan"]), "priority": payload.get("priority", "Normal"), "entities": payload.get("entities", "Tidak terdeteksi"), "probabilities": {}}
                 mode = "Gemini"
             except Exception as exc:
                 log.append({"event": "Fallback reason", "detail": str(exc)[:500]})
