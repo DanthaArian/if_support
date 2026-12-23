@@ -70,6 +70,9 @@ def local_router(query, log):
         st.session_state.agent_state.update({"status": "waiting_for_clarification", "pending_complaint": query, "category": result["category"], "priority": result["priority"], "missing_fields": ["lokasi/ruang", "lantai/gedung"]})
         log.append({"tool": "classify_complaint", "result": result})
         return True, f"Siap, keluhan **{query}** sudah saya catat dengan prioritas **{result['priority']}**. Di lokasi/ruang mana masalah ini terjadi, dan berada di lantai atau gedung apa?", result
+    if result["entities"] != "Tidak terdeteksi" and result["priority"] == "Tinggi":
+        answer, card = local_answer(query, log)
+        return True, answer, card
     return False, None, None
 
 def gemini_json_answer(query, history, log):
