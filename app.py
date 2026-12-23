@@ -9,6 +9,7 @@ load_dotenv(Path(__file__).parent / ".env")
 LOGO_PATH = Path(__file__).parent / "assets" / "logo_ifsai.png"
 CATEGORIES = tools.CATEGORIES
 EXAMPLES = {CATEGORIES[0]: "Bagaimana cara mengurus KRS?", CATEGORIES[1]: "Proyektor ruang kelas rusak, bagaimana melapor?", CATEGORIES[2]: "Bagaimana meminjam alat laboratorium?", CATEGORIES[3]: "Bagaimana mengajukan kegiatan organisasi?"}
+GREETINGS = {"halo", "hai", "hi", "hello", "hey", "hei", "yow", "yo", "oy", "oi", "p", "tes", "test", "pagi", "siang", "sore", "malam", "assalamualaikum", "permisi", "min", "bang", "bro", "kak"}
 COLORS = ["#5B8DEF", "#19B394", "#F59E0B", "#A879FF"]
 
 def api_key():
@@ -34,14 +35,42 @@ def local_answer(query, log):
     has_problem_signal = result["priority"] == "Tinggi"
     valid_by_confidence = result["confidence"] >= .55
     valid_by_hybrid_signal = has_problem_signal and has_entities and result["confidence"] >= .30
-    if not (valid_by_confidence or valid_by_hybrid_signal):
+    if not (valid_by_confidence or valid_by_hybrid_signal) or not has_entities:
         if not has_entities and not has_problem_signal:
             return "Bisa jelaskan konteks, lokasi, atau detail kendalanya terlebih dahulu?", result
-        return f"Saya menangkap indikasi masalah, tetapi informasinya belum cukup jelas. Entitas terdeteksi: {result['entities']}. Mohon tambahkan detail lokasi atau kendalanya.", result
+        return f"Saya mencatat masalah **{query}** dengan prioritas **{result['priority']}**. Mohon tambahkan lokasi/ruang serta lantai atau gedung agar tiket dapat dibuat.", result
     ticket = tools.create_ticket(query, result["category"], result["confidence"], result["priority"], result["entities"]); log.append({"tool":"create_ticket", "result":ticket})
     missing_location = not re.search(r"(lt\.?\s*\d+|lantai\s+\d+|gedung|ruang\s+\d)", result["entities"], re.I)
     follow_up = " Mohon tambahkan nomor lantai dan ruang/gedung agar petugas dapat menemukan lokasinya dengan cepat." if missing_location else ""
     return f"Keluhan Anda dikategorikan sebagai **{result['category']}** dengan confidence {result['confidence_percent']:.1f}%. Entitas: **{result['entities']}**. Prioritas: **{result['priority']}**. Tiket **{ticket['ticket_id']}** telah dibuat dengan status Open dan diarahkan ke **{ticket['unit_tujuan']}**.{follow_up}", result
+
+def local_router(query, log):
+    """Handle deterministic greetings, ticket lookup, and clarification state before Gemini."""
+    normalized = re.sub(r"[^a-z0-9\s]", " ", query.lower()).strip()
+    words = normalized.split()
+    if normalized in GREETINGS or (len(words) <= 3 and any(word in GREETINGS for word in words) and all(word in GREETINGS for word in words)):
+        return True, "Halo! Saya siap membantu pertanyaan atau keluhan layanan Teknik Informatika. 😊", None
+    state = st.session_state.get("agent_state", {})
+    if state.get("status") == "waiting_for_clarification":
+        entities = tools.extract_entities(query)
+        if entities != "Tidak terdeteksi" and not re.search(r"\bIF-\d{4}-\d{3,}\b", query, re.I):
+            combined = f"{state.get('pending_complaint', '')} {query}".strip()
+            result = tools.classify_complaint(combined)
+            result["priority"] = "Tinggi" if state.get("priority") == "Tinggi" or result["priority"] == "Tinggi" else result["priority"]
+            log.append({"tool": "classify_complaint", "args": {"text": combined}, "result": result})
+            ticket = tools.create_ticket(combined, result["category"], result["confidence"], result["priority"], result["entities"])
+            log.append({"tool": "create_ticket", "result": ticket})
+            st.session_state.agent_state.update({"status": "idle", "pending_complaint": None, "missing_fields": [], "last_ticket_id": ticket["ticket_id"]})
+            return True, f"Terima kasih, lokasi sudah dicatat. Keluhan **{combined}** dibuat sebagai tiket **{ticket['ticket_id']}** dengan prioritas **{result['priority']}** dan diarahkan ke **{ticket['unit_tujuan']}**.", {"category": result["category"], "confidence_percent": result["confidence_percent"], "unit_tujuan": ticket["unit_tujuan"], "priority": result["priority"], "entities": result["entities"], "probabilities": {}}
+    if re.search(r"\bIF-\d{4}-\d{3,}\b", query, re.I):
+        answer, result = local_answer(query, log)
+        return True, answer, result
+    result = tools.classify_complaint(query)
+    if result["entities"] == "Tidak terdeteksi" and result["priority"] == "Tinggi":
+        st.session_state.agent_state.update({"status": "waiting_for_clarification", "pending_complaint": query, "category": result["category"], "priority": result["priority"], "missing_fields": ["lokasi/ruang", "lantai/gedung"]})
+        log.append({"tool": "classify_complaint", "result": result})
+        return True, f"Siap, keluhan **{query}** sudah saya catat dengan prioritas **{result['priority']}**. Di lokasi/ruang mana masalah ini terjadi, dan berada di lantai atau gedung apa?", result
+    return False, None, None
 
 def gemini_json_answer(query, history, log):
     key = api_key()
@@ -137,10 +166,13 @@ with tab_chat:
         turn_started = time.perf_counter()
         with st.spinner("IF-Support AI sedang menganalisis..."):
             try:
-                payload = gemini_json_answer(query, st.session_state.messages, log)
-                intent = payload.get("intent", "umum")
-                answer, result = payload.get("reply", ""), None
-                tool_results, ticket_id, result = execute_plan(payload, query, log)
+                local_handled, answer, result = local_router(query, log)
+                payload, intent, tool_results, ticket_id = {}, "local_router", [], None
+                if not local_handled:
+                    payload = gemini_json_answer(query, st.session_state.messages, log)
+                    intent = payload.get("intent", "umum")
+                    answer, result = payload.get("reply", ""), None
+                    tool_results, ticket_id, result = execute_plan(payload, query, log)
                 if intent == "cek_tiket" and tool_results:
                     status = tool_results[-1]["result"]
                     if status.get("found"):
