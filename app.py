@@ -106,7 +106,6 @@ with tab_chat:
             except Exception as exc:
                 log.append({"event": "Fallback reason", "detail": str(exc)[:500]})
                 answer, result = local_answer(query, log)
-                answer = "_Server AI sedang padat — sementara dialihkan ke mode lokal._\n\n" + answer
                 mode = "Fallback lokal"
         st.session_state.messages.append({"role": "assistant", "content": answer, "result": result, "log": [{"mode": mode}] + log})
         del st.session_state.pending_agent_query
