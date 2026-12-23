@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 import agent_tools as tools
 
 load_dotenv(Path(__file__).parent / ".env")
-LOGO_PATH = Path(__file__).parent / "assets" / "logo_if_support.png"
+LOGO_PATH = Path(__file__).parent / "assets" / "logo_ifsai.png"
 CATEGORIES = tools.CATEGORIES
 EXAMPLES = {CATEGORIES[0]: "Bagaimana cara mengurus KRS?", CATEGORIES[1]: "Proyektor ruang kelas rusak, bagaimana melapor?", CATEGORIES[2]: "Bagaimana meminjam alat laboratorium?", CATEGORIES[3]: "Bagaimana mengajukan kegiatan organisasi?"}
 COLORS = ["#5B8DEF", "#19B394", "#F59E0B", "#A879FF"]
@@ -16,6 +16,19 @@ def api_key():
     except Exception: return os.getenv("GEMINI_API_KEY")
 
 def local_answer(query, log):
+    ticket_match = re.search(r"\bIF-\d{4}-\d{3,}\b", query, re.I)
+    if ticket_match:
+        ticket_id = ticket_match.group(0).upper()
+        status = tools.check_ticket_status(ticket_id)
+        log.append({"tool": "check_ticket_status", "args": {"ticket_id": ticket_id}, "result": status})
+        if not status.get("found"):
+            return f"Tiket **{ticket_id}** belum ditemukan. Pastikan nomor tiket sudah benar atau tiket memang sudah dibuat.", None
+        return (f"**Status tiket {status['ticket_id']}**\n\n"
+                f"- Status: **{status.get('status', '-')}**\n"
+                f"- Kategori: **{status.get('category', '-')}**\n"
+                f"- Prioritas: **{status.get('priority', '-')}**\n"
+                f"- Unit tujuan: **{status.get('unit_tujuan', '-')}**\n"
+                f"- Lokasi/entitas: **{status.get('entities', 'Tidak terdeteksi')}**"), None
     result = tools.classify_complaint(query); log.append({"tool":"classify_complaint", "result":result})
     has_entities = result["entities"] != "Tidak terdeteksi"
     has_problem_signal = result["priority"] == "Tinggi"
