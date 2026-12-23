@@ -29,11 +29,13 @@ def extract_entities(text: str) -> str:
     found = []
     for label, pattern in [("NIM", r"\b\d{8,12}\b"), ("ruangan", r"\b(?:ruang|r\.)\s*[a-z]?\s*\d+[a-z]?\b"), ("lab/lokasi", r"\b(?:lab(?:oratorium)?|gedung|kampus|ruang)\s+[a-z0-9-]+(?:\s+[a-z0-9-]+)?")]:
         for value in re.findall(pattern, str(text), re.I): found.append(f"{label}: {value}")
+    locations = r"\b(?:lt\.?\s*\d+|lantai\s+\d+|saintek|fst|ruang\s+\d+(?:\.\d+)?|kamar\s+mandi|toilet|wc|lorong|koridor|kelas|ruang|gedung|lab(?:oratorium)?|mushola|parkiran|taman|kantin)\b"
+    for value in re.findall(locations, str(text), re.I): found.append(f"lokasi: {value.lower()}")
     return "; ".join(dict.fromkeys(found)) or "Tidak terdeteksi"
 
 def determine_priority(text: str) -> str:
     """Return Tinggi for urgent safety/access words, otherwise Normal."""
-    return "Tinggi" if re.search(r"(darurat|bahaya|kebakaran|tidak bisa akses|segera|urgent|rusak total)", str(text), re.I) else "Normal"
+    return "Tinggi" if re.search(r"(darurat|meledak|terbakar|konslet|korslet|asap|percikan|pecah|roboh|banjir|bahaya|kebakaran|tidak bisa akses|segera|urgent|rusak|mati|error|bocor|patah|hilang|parah)", str(text), re.I) else "Normal"
 
 def classify_complaint(text: str) -> dict:
     """Classify a student query with the local TF-IDF + Logistic Regression model."""

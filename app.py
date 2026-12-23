@@ -1,4 +1,4 @@
-import json, os, re
+import json, os, re, time
 from pathlib import Path
 import pandas as pd
 import streamlit as st
@@ -26,7 +26,7 @@ def gemini_answer(query, history, log):
     if not key: raise RuntimeError("GEMINI_API_KEY belum diisi; menggunakan mode fallback lokal.")
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=key)
+    client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=18000))
     declarations = [
         types.FunctionDeclaration(name="classify_complaint", description="Classify a new student complaint using the local model.", parameters=types.Schema(type="OBJECT", properties={"text": types.Schema(type="STRING")}, required=["text"])),
         types.FunctionDeclaration(name="create_ticket", description="Create a ticket after confidence is at least 0.60.", parameters=types.Schema(type="OBJECT", properties={"query":types.Schema(type="STRING"),"category":types.Schema(type="STRING"),"confidence":types.Schema(type="NUMBER"),"priority":types.Schema(type="STRING"),"entities":types.Schema(type="STRING")}, required=["query","category","confidence","priority","entities"])),
@@ -35,13 +35,30 @@ def gemini_answer(query, history, log):
     ]
     instruction = """You are IF-Support AI, an empathetic Indonesian campus service agent for Teknik Informatika UIN SGD Bandung. For a new issue call classify_complaint first. If confidence >= 0.60 call create_ticket; otherwise ask clarification and never create a ticket. For IF-YYYY-NNN status questions call check_ticket_status. Use search_similar_cases for general procedure questions when useful. Never invent tool results. Reply naturally in Indonesian and mention ticket ID and next steps."""
     contents = [{"role":"user", "parts":[{"text":m["content"]}]} for m in history[-8:]] + [{"role":"user", "parts":[{"text":query}]}]
-    response = client.models.generate_content(model="gemini-3.8-flash", contents=contents, config=types.GenerateContentConfig(system_instruction=instruction, tools=[types.Tool(function_declarations=declarations)]))
+    config = types.GenerateContentConfig(system_instruction=instruction, tools=[types.Tool(function_declarations=declarations)])
+    def generate_with_failover(payload):
+        last_error = None
+        for model in ("gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+            for attempt in range(2):
+                try:
+                    result = client.models.generate_content(model=model, contents=payload, config=config)
+                    log.append({"event": "Gemini response", "model": model, "attempt": attempt + 1})
+                    return result
+                except Exception as exc:
+                    last_error = exc
+                    detail = str(exc)
+                    log.append({"event": "Gemini error", "model": model, "attempt": attempt + 1, "detail": detail[:500]})
+                    if not re.search(r"\b(429|503)\b|RESOURCE_EXHAUSTED|UNAVAILABLE", detail, re.I):
+                        raise
+                    time.sleep(0.6)
+        raise RuntimeError(f"Gemini failover exhausted: {last_error}")
+    response = generate_with_failover(contents)
     for call in response.function_calls or []:
         name, args = call.name, dict(call.args or {})
         fn = getattr(tools, name); result = fn(**args); log.append({"tool":name, "args":args, "result":result})
         contents.append(response.candidates[0].content); contents.append(types.Content(role="tool", parts=[types.Part.from_function_response(name=name, response={"result":result})]))
     if response.function_calls:
-        response = client.models.generate_content(model="gemini-3.8-flash", contents=contents, config=types.GenerateContentConfig(system_instruction=instruction, tools=[types.Tool(function_declarations=declarations)]))
+        response = generate_with_failover(contents)
     return response.text, None
 
 def render_local_card(result):
@@ -73,12 +90,27 @@ with tab_chat:
                 if m.get("result"): render_local_card(m["result"])
                 if m.get("log"):
                     with st.expander("🧠 Reasoning & Tool Calls Agent"): st.json(m["log"])
-    q=st.chat_input("Tulis pertanyaan atau cek IF-2026-001...") or st.session_state.pop("pending", None)
+    q = st.chat_input("Tulis pertanyaan atau cek IF-2026-001...") or st.session_state.pop("pending", None)
     if q:
-        st.session_state.messages.append({"role":"user","content":q}); log=[]
-        try: answer, result = gemini_answer(q, st.session_state.messages, log); mode="Gemini"
-        except Exception as exc: answer, result = local_answer(q, log); answer=f"_{exc}_\n\n{answer}"; mode="Fallback lokal"
-        st.session_state.messages.append({"role":"assistant","content":answer,"result":result,"log":[{"mode":mode}]+log}); st.rerun()
+        # Phase 1: commit only the user message, then rerun so it is visible immediately.
+        st.session_state.messages.append({"role": "user", "content": q})
+        st.session_state.pending_agent_query = q
+        st.rerun()
+    if st.session_state.get("pending_agent_query"):
+        query = st.session_state.pending_agent_query
+        log = []
+        with st.spinner("IF-Support AI sedang menganalisis..."):
+            try:
+                answer, result = gemini_answer(query, st.session_state.messages, log)
+                mode = "Gemini"
+            except Exception as exc:
+                log.append({"event": "Fallback reason", "detail": str(exc)[:500]})
+                answer, result = local_answer(query, log)
+                answer = "_Server AI sedang padat — sementara dialihkan ke mode lokal._\n\n" + answer
+                mode = "Fallback lokal"
+        st.session_state.messages.append({"role": "assistant", "content": answer, "result": result, "log": [{"mode": mode}] + log})
+        del st.session_state.pending_agent_query
+        st.rerun()
 with tab_batch:
     up=st.file_uploader("Upload CSV/Excel dengan kolom text", type=["csv","xlsx"])
     if up:
