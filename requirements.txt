@@ -1,0 +1,7 @@
+streamlit
+scikit-learn==1.6.1
+joblib
+pandas
+openpyxl
+google-genai
+python-dotenv
